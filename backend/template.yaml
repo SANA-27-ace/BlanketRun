@@ -1,0 +1,43 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: BlanketRun donation matching API
+
+Resources:
+  BlanketRunApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: Prod
+      Cors:
+        AllowMethods: "'POST,OPTIONS'"
+        AllowHeaders: "'Content-Type'"
+        AllowOrigin: "'*'"
+
+  MatchDonationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/match-donations.matchDonationsHandler
+      Runtime: nodejs26.x
+      Architectures:
+        - x86_64
+      MemorySize: 128
+      Timeout: 10
+      Description: Matches available BlanketRun donations with pending recipient requests.
+      Events:
+        MatchDonations:
+          Type: Api
+          Properties:
+            Path: /match
+            Method: post
+            RestApiId: !Ref BlanketRunApi
+
+Outputs:
+  MatchApiUrl:
+    Description: BlanketRun matching API endpoint
+    Value: !Sub "https://${BlanketRunApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/match"
+
+Globals:
+  Function:
+    LoggingConfig:
+      LogFormat: JSON

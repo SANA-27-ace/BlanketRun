@@ -1,0 +1,5 @@
+
+{
+  "httpMethod": "POST",
+  "body": "{\"donations\":[{\"id\":1,\"giver\":\"Test Donor\",\"type\":\"Blankets\",\"quantity\":5,\"pickupLocation\":\"Bengaluru\",\"status\":\"Available\"},{\"id\":2,\"giver\":\"Another Donor\",\"type\":\"Winter Clothes\",\"quantity\":3,\"pickupLocation\":\"Mysuru\",\"status\":\"Available\"}],\"requests\":[{\"id\":101,\"taker\":\"Test Recipient\",\"type\":\"Blankets\",\"quantity\":2,\"deliveryLocation\":\"Bengaluru\",\"status\":\"Pending\"},{\"id\":102,\"taker\":\"Another Recipient\",\"type\":\"Food\",\"quantity\":1,\"deliveryLocation\":\"Mysuru\",\"status\":\"Pending\"}]}"
+}

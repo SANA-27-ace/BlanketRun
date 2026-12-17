@@ -192,67 +192,112 @@ function App() {
   );
 
   // Donor accepts a matching request
-  function acceptRequest(request) {
-    const donation = myAvailableDonations.find(
-      (d) => d.type === request.type
-    );
+  
+async function acceptRequest(request) {
+  const donation = myAvailableDonations.find(
+    (d) => d.type === request.type
+  );
 
-    if (!donation) {
-      notify("You don't have an available donation matching this request.");
-      return;
-    }
-
-    const requestStillPending = requests.some(
-      (r) => r.id === request.id && r.status === "Pending"
-    );
-
-    const donationStillAvailable = donations.some(
-      (d) => d.id === donation.id && d.status === "Available"
-    );
-
-    if (!requestStillPending || !donationStillAvailable) {
-      notify("This request or donation has already been matched.");
-      return;
-    }
-
-    const match = {
-      id: Date.now(),
-      donationId: donation.id,
-      requestId: request.id,
-      donorEmail: donation.ownerEmail,
-      recipientEmail: request.ownerEmail,
-      volunteerEmail: null,
-      giver: donation.giver,
-      taker: request.taker,
-      type: donation.type,
-      quantity: Math.min(donation.quantity, request.quantity),
-      details: donation.details,
-      requestDetails: request.details,
-      pickupLocation: donation.pickupLocation,
-      deliveryLocation: request.deliveryLocation,
-      status: "Waiting for volunteer",
-    };
-
-    setDeliveries((old) => [match, ...old]);
-
-    setDonations((old) =>
-      old.map((d) =>
-        d.id === donation.id
-          ? { ...d, status: "Matched" }
-          : d
-      )
-    );
-
-    setRequests((old) =>
-      old.map((r) =>
-        r.id === request.id
-          ? { ...r, status: "Matched" }
-          : r
-      )
-    );
-
-    notify("Request accepted! The recipient has been matched.");
+  if (!donation) {
+    notify("You don't have an available donation matching this request.");
+    return;
   }
+
+  let lambdaConfirmed = false;
+
+  try {
+    const response = await fetch("http://127.0.0.1:3000/match", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        donations,
+        requests,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error("Local Lambda API unavailable.");
+    }
+
+    const result = await response.json();
+
+    const confirmedMatch = result.matches?.some(
+      (match) =>
+        match.donationId === donation.id &&
+        match.requestId === request.id
+    );
+
+    if (!confirmedMatch) {
+      notify("The matching service could not confirm this match.");
+      return;
+    }
+
+    lambdaConfirmed = true;
+  } catch (error) {
+    console.warn(
+      "Local AWS Lambda unavailable. Using frontend matching.",
+      error
+    );
+  }
+
+  const requestStillPending = requests.some(
+    (r) => r.id === request.id && r.status === "Pending"
+  );
+
+  const donationStillAvailable = donations.some(
+    (d) => d.id === donation.id && d.status === "Available"
+  );
+
+  if (!requestStillPending || !donationStillAvailable) {
+    notify("This request or donation has already been matched.");
+    return;
+  }
+
+  const match = {
+    id: Date.now(),
+    donationId: donation.id,
+    requestId: request.id,
+    donorEmail: donation.ownerEmail,
+    recipientEmail: request.ownerEmail,
+    volunteerEmail: null,
+    giver: donation.giver,
+    taker: request.taker,
+    type: donation.type,
+    quantity: Math.min(donation.quantity, request.quantity),
+    details: donation.details,
+    requestDetails: request.details,
+    pickupLocation: donation.pickupLocation,
+    deliveryLocation: request.deliveryLocation,
+    status: "Waiting for volunteer",
+  };
+
+  setDeliveries((old) => [match, ...old]);
+
+  setDonations((old) =>
+    old.map((d) =>
+      d.id === donation.id
+        ? { ...d, status: "Matched" }
+        : d
+    )
+  );
+
+  setRequests((old) =>
+    old.map((r) =>
+      r.id === request.id
+        ? { ...r, status: "Matched" }
+        : r
+    )
+  );
+
+  notify(
+    lambdaConfirmed
+      ? "Request accepted through AWS Lambda!"
+      : "Request accepted successfully!"
+  );
+}
+
 
   // Volunteer accepts a donor-confirmed delivery
   function acceptDelivery(delivery) {
