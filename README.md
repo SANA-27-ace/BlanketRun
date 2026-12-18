@@ -1,16 +1,114 @@
-# React + Vite
+# BlanketRun ❄️
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+### Connecting Winter Donations with People Who Need Them
 
-Currently, two official plugins are available:
+BlanketRun is a winter-relief donation and delivery platform that connects donors, recipients, and volunteers. It helps people donate essential winter items and ensures those items reach people who need them.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## The Problem
 
-## React Compiler
+During winter, many people struggle to access essential items such as blankets and warm clothing. At the same time, people willing to donate may not know where their help is needed.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+BlanketRun aims to bridge this gap through a simple digital platform.
 
-## Expanding the ESLint configuration
+## Our Solution
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+BlanketRun provides a platform where:
+- Donors can list available winter essentials.
+- Recipients can request the items they need.
+- Matching connects suitable donations with requests.
+- Volunteers can accept and complete individual deliveries.
+- Partial quantities can be allocated across multiple recipients.
+- Multiple donors can contribute toward one recipient's request.
+
+## Key Features
+
+- User registration and login
+- Donor and recipient dashboards
+- Donation and request management
+- Automatic donation-request matching
+- Partial quantity allocation
+- Multiple-donor and multiple-recipient support
+- Volunteer delivery management
+- Delivery status tracking
+- Database-backed records
+
+## Technology Stack
+
+**Frontend**
+- React
+- Vite
+- CSS
+
+**Backend and Database**
+- Supabase
+- PostgreSQL
+- Supabase RPC functions
+
+**AWS**
+- AWS Lambda
+- AWS Serverless Application Model (AWS SAM CLI)
+- Docker for local Lambda testing
+
+**Deployment**
+- Vercel
+
+## AWS Implementation
+
+BlanketRun uses AWS SAM to define and run an AWS Lambda function that checks available donations against pending recipient requests.
+
+The Lambda function is tested locally using AWS SAM CLI and Docker. The React frontend calls this matching endpoint, while Supabase handles the actual allocation and database updates.
+
+## Project Structure
+
+```text
+blanketrun/
+├── backend/
+│   ├── events/
+│   ├── src/
+│   │   └── handlers/
+│   └── template.yaml
+├── src/
+│   ├── App.jsx
+│   └── App.css
+├── package.json
+└── README.md
+```
+
+## Running the Project Locally
+
+### Frontend
+
+```bash
+npm install
+npm run dev
+```
+
+### AWS Lambda Backend
+
+Make sure Docker Desktop is running.
+
+```bash
+cd backend
+sam build
+sam local start-api
+```
+
+The local matching endpoint is:
+
+```text
+http://127.0.0.1:3000/match
+```
+
+Configure your Supabase environment variables locally before running the application. Never commit private credentials.
+
+## AI Assistance
+
+ChatGPT was used as an AI-assisted development and debugging tool during the project. All project functionality was tested by the team.
+
+## Project
+
+**Name:** BlanketRun
+
+**Hackathon:** Bharat Builds Tour – Winter Hacks, in collaboration with AWS Builder Center
+
+**Team:** Pirates

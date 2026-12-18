@@ -1,9 +1,53 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
+import { supabase } from "./supabase";
 
 function App() {
-  const [users, setUsers] = useState([]);
   const [user, setUser] = useState(null);
+
+  useEffect(() => {
+    async function restoreSession() {
+      const { data, error } = await supabase.auth.getSession();
+
+      if (error) {
+        console.error("Session error:", error);
+        return;
+      }
+
+      const authUser = data.session?.user;
+
+      if (!authUser) return;
+
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("full_name, role")
+        .eq("id", authUser.id)
+        .single();
+
+      if (profileError || !profile) {
+        console.error("Profile loading error:", profileError);
+        return;
+      }
+
+      const appRole = {
+        donor: "giver",
+        recipient: "taker",
+        volunteer: "delivery",
+      }[profile.role];
+
+      setUser({
+        id: authUser.id,
+        name: profile.full_name,
+        email: authUser.email,
+        role: appRole,
+      });
+
+      setPage("dashboard");
+    }
+
+    restoreSession();
+  }, []);
+
   const [mode, setMode] = useState("login");
   const [role, setRole] = useState("giver");
 
@@ -15,6 +59,136 @@ function App() {
   const [donations, setDonations] = useState([]);
   const [requests, setRequests] = useState([]);
   const [deliveries, setDeliveries] = useState([]);
+
+  async function loadRecords() {
+    const { data: profileData, error: profileError } = await supabase
+      .from("profiles")
+      .select("id, full_name");
+
+    if (profileError) {
+      console.error("Profile loading error:", profileError);
+      notify("Could not load profile information.");
+      return;
+    }
+
+    const profilesById = Object.fromEntries(
+      (profileData || []).map((profile) => [
+        profile.id,
+        profile.full_name,
+      ])
+    );
+
+    const [
+      { data: donationData, error: donationError },
+      { data: requestData, error: requestError },
+      { data: deliveryData, error: deliveryError },
+    ] = await Promise.all([
+      supabase
+        .from("donations")
+        .select("*")
+        .order("created_at", { ascending: false }),
+
+      supabase
+        .from("requests")
+        .select("*")
+        .order("created_at", { ascending: false }),
+
+      supabase
+        .from("deliveries")
+        .select("*")
+        .order("created_at", { ascending: false }),
+    ]);
+
+    if (donationError) {
+      console.error("Donation loading error:", donationError);
+    } else {
+      setDonations(
+        (donationData || []).map((d) => ({
+          id: d.id,
+          ownerId: d.donor_id,
+          ownerEmail: "",
+          giver: profilesById[d.donor_id] || "Donor",
+          type: d.item_type,
+          quantity: d.quantity,
+remainingQuantity: d.remaining_quantity,
+details: d.details,
+          photo: d.photo,
+          pickupLocation: d.pickup_location,
+          status: d.status,
+        }))
+      );
+    }
+
+    if (requestError) {
+      console.error("Request loading error:", requestError);
+    } else {
+      setRequests(
+        (requestData || []).map((r) => ({
+          id: r.id,
+          ownerId: r.recipient_id,
+          ownerEmail: "",
+          taker: profilesById[r.recipient_id] || "Recipient",
+          type: r.item_type,
+          quantity: r.quantity,
+remainingQuantity: r.remaining_quantity,
+details: r.details,
+          deliveryLocation: r.delivery_location,
+          status: r.status,
+        }))
+      );
+    }
+
+    if (deliveryError) {
+      console.error("Delivery loading error:", deliveryError);
+    } else {
+      const donationsById = Object.fromEntries(
+        (donationData || []).map((d) => [d.id, d])
+      );
+
+      const requestsById = Object.fromEntries(
+        (requestData || []).map((r) => [r.id, r])
+      );
+
+      setDeliveries(
+        (deliveryData || []).map((d) => {
+          const donation = donationsById[d.donation_id];
+          const request = requestsById[d.request_id];
+
+          return {
+            id: d.id,
+            donationId: d.donation_id,
+            requestId: d.request_id,
+            donorId: d.donor_id,
+            recipientId: d.recipient_id,
+            volunteerId: d.volunteer_id,
+            donorEmail: "",
+            recipientEmail: "",
+            volunteerEmail: "",
+            giver: profilesById[d.donor_id] || "Donor",
+            taker: profilesById[d.recipient_id] || "Recipient",
+            type: d.item_type,
+            quantity: d.quantity,
+            details: donation?.details || "",
+            requestDetails: request?.details || "",
+            pickupLocation: d.pickup_location,
+            deliveryLocation: d.delivery_location,
+            status: d.status,
+          };
+        })
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (user) {
+      loadRecords();
+    } else {
+      setDonations([]);
+      setRequests([]);
+      setDeliveries([]);
+    }
+  }, [user]);
+
   const [notice, setNotice] = useState("");
 
   const [itemType, setItemType] = useState("Blankets");
@@ -28,49 +202,116 @@ function App() {
     window.setTimeout(() => setNotice(""), 3000);
   }
 
-  function register(e) {
+  async function register(e) {
     e.preventDefault();
+
     const cleanEmail = email.trim().toLowerCase();
 
-    if (users.some((u) => u.email === cleanEmail)) {
-      notify("An account with this email already exists.");
+    const dbRole = {
+      giver: "donor",
+      taker: "recipient",
+      delivery: "volunteer",
+    }[role];
+
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            full_name: name.trim(),
+            role: dbRole,
+          },
+        },
+      });
+
+      if (error) {
+        notify(error.message);
+        return;
+      }
+
+      if (!data.session) {
+        notify(
+          "Registration successful! Please verify your email before logging in."
+        );
+        return;
+      }
+
+      const newUser = {
+        id: data.user.id,
+        name: name.trim(),
+        email: cleanEmail,
+        role,
+      };
+
+      setUser(newUser);
+      setPage("dashboard");
+      notify("Your account has been created!");
+    } catch (error) {
+      notify("Registration failed. Please try again.");
+      console.error(error);
+    }
+  }
+
+  async function login(e) {
+    e.preventDefault();
+
+    const cleanEmail = email.trim().toLowerCase();
+
+    const dbRole = {
+      giver: "donor",
+      taker: "recipient",
+      delivery: "volunteer",
+    }[role];
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+
+      if (error) {
+        notify("Login failed. Check your email and password.");
+        return;
+      }
+
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("full_name, role")
+        .eq("id", data.user.id)
+        .single();
+
+      if (profileError || !profile || profile.role !== dbRole) {
+        await supabase.auth.signOut();
+        notify("No account found for the selected role.");
+        return;
+      }
+
+      const loggedInUser = {
+        id: data.user.id,
+        name: profile.full_name,
+        email: data.user.email,
+        role,
+      };
+
+      setUser(loggedInUser);
+      setPage("dashboard");
+      notify("Login successful!");
+    } catch (error) {
+      notify("Something went wrong. Please try again.");
+      console.error(error);
+    }
+  }
+
+  async function logout() {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      notify("Could not log out. Please try again.");
+      console.error("Logout error:", error);
       return;
     }
 
-    const newUser = {
-      name: name.trim(),
-      email: cleanEmail,
-      password,
-      role,
-    };
-
-    setUsers((old) => [...old, newUser]);
-    setUser(newUser);
-    setPage("dashboard");
-    notify("Your account has been created!");
-  }
-
-  function login(e) {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-
-    const found = users.find(
-      (u) =>
-        u.email === cleanEmail &&
-        u.password === password &&
-        u.role === role
-    );
-
-    if (!found) {
-      notify("Account not found. Register first or check your details.");
-      return;
-    }
-
-    setUser(found);
-    setPage("dashboard");
-  }
-
-  function logout() {
     setUser(null);
     setEmail("");
     setPassword("");
@@ -79,69 +320,138 @@ function App() {
     setPage("dashboard");
   }
 
-  function addDonation(e) {
+  async function addDonation(e) {
     e.preventDefault();
 
-    if (!Number.isInteger(Number(quantity)) || Number(quantity) < 1 || !details.trim() || !location.trim()) {
-      notify("Please enter a valid quantity, item details and pickup location.");
+    if (
+      !Number.isInteger(Number(quantity)) ||
+      Number(quantity) < 1 ||
+      !details.trim() ||
+      !location.trim()
+    ) {
+      notify(
+        "Please enter a valid quantity, item details and pickup location."
+      );
       return;
     }
 
-    const donation = {
-      id: Date.now(),
-      ownerEmail: user.email,
-      giver: user.name,
-      type: itemType,
-      quantity: Number(quantity),
-      details: details.trim(),
-      photo,
-      pickupLocation: location.trim(),
-      status: "Available",
-    };
+    try {
+      const { data, error } = await supabase
+        .from("donations")
+        .insert({
+          donor_id: user.id,
+          item_type: itemType,
+          quantity: Number(quantity),
+          details: details.trim(),
+          photo: photo || null,
+          pickup_location: location.trim(),
+          status: "Available",
+        })
+        .select()
+        .single();
 
-    setDonations((old) => [donation, ...old]);
-    setDetails("");
-    setQuantity("1");
-    setPhoto("");
-    setLocation("");
-    setPage("donations");
-    notify("Your donation has been listed. Thank you!");
+      if (error) {
+        notify("Could not save donation: " + error.message);
+        return;
+      }
+
+      const donation = {
+        id: data.id,
+        ownerId: user.id,
+        ownerEmail: user.email,
+        giver: user.name,
+        type: data.item_type,
+        quantity: data.quantity,
+remainingQuantity: data.remaining_quantity,
+details: data.details,
+        photo: data.photo,
+        pickupLocation: data.pickup_location,
+        status: data.status,
+      };
+
+      setDonations((old) => [donation, ...old]);
+
+      setDetails("");
+      setQuantity("1");
+      setPhoto("");
+      setLocation("");
+      setPage("donations");
+
+      notify("Your donation has been saved successfully!");
+    } catch (error) {
+      console.error("Donation error:", error);
+      notify("Something went wrong while saving your donation.");
+    }
   }
 
-  function addRequest(e) {
+  async function addRequest(e) {
     e.preventDefault();
 
-    if (!Number.isInteger(Number(quantity)) || Number(quantity) < 1 || !details.trim() || !location.trim()) {
-      notify("Please enter a valid quantity, request details and delivery location.");
+    if (
+      !Number.isInteger(Number(quantity)) ||
+      Number(quantity) < 1 ||
+      !details.trim() ||
+      !location.trim()
+    ) {
+      notify(
+        "Please enter a valid quantity, request details and delivery location."
+      );
       return;
     }
 
-    const request = {
-      id: Date.now(),
-      ownerEmail: user.email,
-      taker: user.name,
-      type: itemType,
-      quantity: Number(quantity),
-      details: details.trim(),
-      deliveryLocation: location.trim(),
-      status: "Pending",
-    };
+    try {
+      const { data, error } = await supabase
+        .from("requests")
+        .insert({
+          recipient_id: user.id,
+          item_type: itemType,
+          quantity: Number(quantity),
+          details: details.trim(),
+          delivery_location: location.trim(),
+          status: "Pending",
+        })
+        .select()
+        .single();
 
-    setRequests((old) => [request, ...old]);
-    setDetails("");
-    setQuantity("1");
-    setLocation("");
-    setPage("requests");
-    notify("Your request has been submitted.");
+      if (error) {
+        notify("Could not save request: " + error.message);
+        return;
+      }
+
+      const request = {
+        id: data.id,
+        ownerId: user.id,
+        ownerEmail: user.email,
+        taker: user.name,
+        type: data.item_type,
+        quantity: data.quantity,
+remainingQuantity: data.remaining_quantity,
+details: data.details,
+        deliveryLocation: data.delivery_location,
+        status: data.status,
+      };
+
+      setRequests((old) => [request, ...old]);
+
+      setDetails("");
+      setQuantity("1");
+      setLocation("");
+      setPage("requests");
+
+      notify("Your request has been saved successfully!");
+    } catch (error) {
+      console.error("Request error:", error);
+      notify("Something went wrong while saving your request.");
+    }
   }
 
   // Logged-in user's own records
   const myDonations = donations.filter(
-    (d) => d.ownerEmail === user?.email
+    (d) => d.ownerId === user?.id
   );
 
   const myRequests = requests.filter(
-    (r) => r.ownerEmail === user?.email
+    (r) => r.ownerId === user?.id
   );
 
   // All active requests for donors to browse
@@ -174,11 +484,11 @@ function App() {
 
   // Confirmed matches for each account
   const donorMatches = deliveries.filter(
-    (d) => d.donorEmail === user?.email
+    (d) => d.donorId === user?.id
   );
 
   const recipientMatches = deliveries.filter(
-    (d) => d.recipientEmail === user?.email
+    (d) => d.recipientId === user?.id
   );
 
   // Matches accepted by donors, waiting for a volunteer
@@ -188,177 +498,118 @@ function App() {
 
   // Deliveries accepted by this volunteer
   const myDeliveries = deliveries.filter(
-    (d) => d.volunteerEmail === user?.email
+    (d) => d.volunteerId === user?.id
   );
 
   // Donor accepts a matching request
-  
-async function acceptRequest(request) {
-  const donation = myAvailableDonations.find(
-    (d) => d.type === request.type
-  );
-
-  if (!donation) {
-    notify("You don't have an available donation matching this request.");
-    return;
-  }
-
-  let lambdaConfirmed = false;
-
-  try {
-    const response = await fetch("http://127.0.0.1:3000/match", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        donations,
-        requests,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error("Local Lambda API unavailable.");
-    }
-
-    const result = await response.json();
-
-    const confirmedMatch = result.matches?.some(
-      (match) =>
-        match.donationId === donation.id &&
-        match.requestId === request.id
+  async function acceptRequest(request) {
+    const donation = myAvailableDonations.find(
+      (d) => d.type === request.type
     );
 
-    if (!confirmedMatch) {
-      notify("The matching service could not confirm this match.");
+    if (!donation) {
+      notify(
+        "You don't have an available donation matching this request."
+      );
       return;
     }
 
-    lambdaConfirmed = true;
-  } catch (error) {
-    console.warn(
-      "Local AWS Lambda unavailable. Using frontend matching.",
-      error
+    // The local SAM Lambda is used for the hackathon demonstration
+    // when running locally. Supabase remains the source of truth.
+    let lambdaConfirmed = false;
+
+    try {
+      const response = await fetch("http://127.0.0.1:3000/match", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          donations,
+          requests,
+        }),
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+
+        lambdaConfirmed =
+          result.matches?.some(
+            (match) =>
+              String(match.donationId) === String(donation.id) &&
+              String(match.requestId) === String(request.id)
+          ) || false;
+      }
+    } catch (error) {
+      console.warn(
+        "Local AWS Lambda is unavailable; continuing with Supabase.",
+        error
+      );
+    }
+
+    const { error } = await supabase.rpc(
+      "accept_blanketrun_request",
+      {
+        p_donation_id: donation.id,
+        p_request_id: request.id,
+      }
+    );
+
+    if (error) {
+      notify("Could not accept this request: " + error.message);
+      return;
+    }
+
+    await loadRecords();
+
+    notify(
+      lambdaConfirmed
+        ? "Request accepted. AWS Lambda confirmed the matching result!"
+        : "Request accepted successfully!"
     );
   }
-
-  const requestStillPending = requests.some(
-    (r) => r.id === request.id && r.status === "Pending"
-  );
-
-  const donationStillAvailable = donations.some(
-    (d) => d.id === donation.id && d.status === "Available"
-  );
-
-  if (!requestStillPending || !donationStillAvailable) {
-    notify("This request or donation has already been matched.");
-    return;
-  }
-
-  const match = {
-    id: Date.now(),
-    donationId: donation.id,
-    requestId: request.id,
-    donorEmail: donation.ownerEmail,
-    recipientEmail: request.ownerEmail,
-    volunteerEmail: null,
-    giver: donation.giver,
-    taker: request.taker,
-    type: donation.type,
-    quantity: Math.min(donation.quantity, request.quantity),
-    details: donation.details,
-    requestDetails: request.details,
-    pickupLocation: donation.pickupLocation,
-    deliveryLocation: request.deliveryLocation,
-    status: "Waiting for volunteer",
-  };
-
-  setDeliveries((old) => [match, ...old]);
-
-  setDonations((old) =>
-    old.map((d) =>
-      d.id === donation.id
-        ? { ...d, status: "Matched" }
-        : d
-    )
-  );
-
-  setRequests((old) =>
-    old.map((r) =>
-      r.id === request.id
-        ? { ...r, status: "Matched" }
-        : r
-    )
-  );
-
-  notify(
-    lambdaConfirmed
-      ? "Request accepted through AWS Lambda!"
-      : "Request accepted successfully!"
-  );
-}
-
 
   // Volunteer accepts a donor-confirmed delivery
-  function acceptDelivery(delivery) {
-    const stillWaiting = deliveries.some(
-      (d) =>
-        d.id === delivery.id &&
-        d.status === "Waiting for volunteer"
+  async function acceptDelivery(delivery) {
+    const { error } = await supabase.rpc(
+      "accept_blanketrun_delivery",
+      {
+        p_delivery_id: delivery.id,
+      }
     );
 
-    if (!stillWaiting) {
-      notify("This delivery has already been accepted.");
+    if (error) {
+      notify("Could not accept this delivery: " + error.message);
       return;
     }
 
-    setDeliveries((old) =>
-      old.map((d) =>
-        d.id === delivery.id
-          ? {
-              ...d,
-              volunteerEmail: user.email,
-              status: "Volunteer assigned",
-            }
-          : d
-      )
-    );
-
+    await loadRecords();
     notify("Delivery accepted! You are assigned to this delivery.");
   }
 
-  function markDelivered(id) {
+  async function markDelivered(id) {
     const delivery = deliveries.find((d) => d.id === id);
 
-    if (!delivery || delivery.volunteerEmail !== user?.email) {
-      notify("Only the assigned volunteer can complete this delivery.");
+    if (!delivery || delivery.volunteerId !== user?.id) {
+      notify(
+        "Only the assigned volunteer can complete this delivery."
+      );
       return;
     }
 
-    setDeliveries((old) =>
-      old.map((d) =>
-        d.id === id
-          ? { ...d, status: "Delivered" }
-          : d
-      )
+    const { error } = await supabase.rpc(
+      "complete_blanketrun_delivery",
+      {
+        p_delivery_id: id,
+      }
     );
 
-    setDonations((old) =>
-      old.map((d) =>
-        d.id === delivery.donationId
-          ? { ...d, status: "Delivered" }
-          : d
-      )
-    );
+    if (error) {
+      notify("Could not complete this delivery: " + error.message);
+      return;
+    }
 
-    setRequests((old) =>
-      old.map((r) =>
-        r.id === delivery.requestId
-          ? { ...r, status: "Delivered" }
-          : r
-      )
-    );
-
+    await loadRecords();
     notify("Delivery completed! Thank you for helping.");
   }
 
@@ -380,7 +631,9 @@ async function acceptRequest(request) {
 
         <div className="auth-card">
           <span className="eyebrow">WINTER RELIEF, TOGETHER</span>
-          <h2>{mode === "login" ? "Welcome back" : "Join BlanketRun"}</h2>
+          <h2>
+            {mode === "login" ? "Welcome back" : "Join BlanketRun"}
+          </h2>
 
           <p className="muted">
             {mode === "login"
@@ -392,7 +645,11 @@ async function acceptRequest(request) {
             {["giver", "taker", "delivery"].map((r) => (
               <button
                 key={r}
-                className={role === r ? "role-option selected" : "role-option"}
+                className={
+                  role === r
+                    ? "role-option selected"
+                    : "role-option"
+                }
                 onClick={() => setRole(r)}
                 type="button"
               >
@@ -490,7 +747,9 @@ async function acceptRequest(request) {
         <span className="nav-label">MENU</span>
 
         <button
-          className={page === "dashboard" ? "nav-link active" : "nav-link"}
+          className={
+            page === "dashboard" ? "nav-link active" : "nav-link"
+          }
           onClick={() => setPage("dashboard")}
         >
           ⌂ <span>Dashboard</span>
@@ -499,35 +758,49 @@ async function acceptRequest(request) {
         {user.role === "giver" && (
           <>
             <button
-              className={page === "donate" ? "nav-link active" : "nav-link"}
+              className={
+                page === "donate" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("donate")}
             >
               ＋ <span>Donate items</span>
             </button>
 
             <button
-              className={page === "donations" ? "nav-link active" : "nav-link"}
+              className={
+                page === "donations" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("donations")}
             >
               ▤ <span>My donations</span>
             </button>
 
             <button
-              className={page === "allRequests" ? "nav-link active" : "nav-link"}
+              className={
+                page === "allRequests"
+                  ? "nav-link active"
+                  : "nav-link"
+              }
               onClick={() => setPage("allRequests")}
             >
               ◉ <span>All requests</span>
             </button>
 
             <button
-              className={page === "matchingRequests" ? "nav-link active" : "nav-link"}
+              className={
+                page === "matchingRequests"
+                  ? "nav-link active"
+                  : "nav-link"
+              }
               onClick={() => setPage("matchingRequests")}
             >
               ♡ <span>Matching requests</span>
             </button>
 
             <button
-              className={page === "matches" ? "nav-link active" : "nav-link"}
+              className={
+                page === "matches" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("matches")}
             >
               ✓ <span>My matches</span>
@@ -538,28 +811,38 @@ async function acceptRequest(request) {
         {user.role === "taker" && (
           <>
             <button
-              className={page === "request" ? "nav-link active" : "nav-link"}
+              className={
+                page === "request" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("request")}
             >
               ＋ <span>Request items</span>
             </button>
 
             <button
-              className={page === "requests" ? "nav-link active" : "nav-link"}
+              className={
+                page === "requests" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("requests")}
             >
               ▤ <span>My requests</span>
             </button>
 
             <button
-              className={page === "availableDonations" ? "nav-link active" : "nav-link"}
+              className={
+                page === "availableDonations"
+                  ? "nav-link active"
+                  : "nav-link"
+              }
               onClick={() => setPage("availableDonations")}
             >
               🎁 <span>Available donations</span>
             </button>
 
             <button
-              className={page === "matches" ? "nav-link active" : "nav-link"}
+              className={
+                page === "matches" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("matches")}
             >
               ♡ <span>My matches</span>
@@ -570,14 +853,18 @@ async function acceptRequest(request) {
         {user.role === "delivery" && (
           <>
             <button
-              className={page === "available" ? "nav-link active" : "nav-link"}
+              className={
+                page === "available" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("available")}
             >
               ⌖ <span>Available deliveries</span>
             </button>
 
             <button
-              className={page === "deliveries" ? "nav-link active" : "nav-link"}
+              className={
+                page === "deliveries" ? "nav-link active" : "nav-link"
+              }
               onClick={() => setPage("deliveries")}
             >
               ▣ <span>My deliveries</span>
@@ -586,7 +873,9 @@ async function acceptRequest(request) {
         )}
 
         <button
-          className={page === "profile" ? "nav-link active" : "nav-link"}
+          className={
+            page === "profile" ? "nav-link active" : "nav-link"
+          }
           onClick={() => setPage("profile")}
         >
           ◉ <span>My profile</span>
@@ -647,25 +936,65 @@ async function acceptRequest(request) {
             <section className="stats-grid">
               {user.role === "giver" && (
                 <>
-                  <Stat label="My donations" value={myDonations.length} icon="🎁" />
-                  <Stat label="Matching requests" value={matchingRequests.length} icon="🏠" />
-                  <Stat label="My matches" value={donorMatches.length} icon="♡" />
+                  <Stat
+                    label="My donations"
+                    value={myDonations.length}
+                    icon="🎁"
+                  />
+                  <Stat
+                    label="Matching requests"
+                    value={matchingRequests.length}
+                    icon="🏠"
+                  />
+                  <Stat
+                    label="My matches"
+                    value={donorMatches.length}
+                    icon="♡"
+                  />
                 </>
               )}
 
               {user.role === "taker" && (
                 <>
-                  <Stat label="My requests" value={myRequests.length} icon="🏠" />
-                  <Stat label="Available donations" value={matchingDonations.length} icon="🎁" />
-                  <Stat label="My matches" value={recipientMatches.length} icon="♡" />
+                  <Stat
+                    label="My requests"
+                    value={myRequests.length}
+                    icon="🏠"
+                  />
+                  <Stat
+                    label="Available donations"
+                    value={matchingDonations.length}
+                    icon="🎁"
+                  />
+                  <Stat
+                    label="My matches"
+                    value={recipientMatches.length}
+                    icon="♡"
+                  />
                 </>
               )}
 
               {user.role === "delivery" && (
                 <>
-                  <Stat label="Waiting for volunteers" value={waitingDeliveries.length} icon="🚚" />
-                  <Stat label="My deliveries" value={myDeliveries.length} icon="📦" />
-                  <Stat label="Completed deliveries" value={myDeliveries.filter((d) => d.status === "Delivered").length} icon="✓" />
+                  <Stat
+                    label="Waiting for volunteers"
+                    value={waitingDeliveries.length}
+                    icon="🚚"
+                  />
+                  <Stat
+                    label="My deliveries"
+                    value={myDeliveries.length}
+                    icon="📦"
+                  />
+                  <Stat
+                    label="Completed deliveries"
+                    value={
+                      myDeliveries.filter(
+                        (d) => d.status === "Delivered"
+                      ).length
+                    }
+                    icon="✓"
+                  />
                 </>
               )}
             </section>
@@ -691,7 +1020,7 @@ async function acceptRequest(request) {
                   <button
                     className="action-card"
                     onClick={() => {
-                      setItemType("Clothes");
+                      setItemType("Winter Clothes");
                       setPage("donate");
                     }}
                   >
@@ -724,7 +1053,7 @@ async function acceptRequest(request) {
                   <button
                     className="action-card"
                     onClick={() => {
-                      setItemType("Clothes");
+                      setItemType("Winter Clothes");
                       setPage("request");
                     }}
                   >
@@ -756,7 +1085,9 @@ async function acceptRequest(request) {
         {(page === "donate" || page === "request") && (
           <section className="panel form-panel">
             <PanelHeading
-              title={page === "donate" ? "Share a donation" : "Make a request"}
+              title={
+                page === "donate" ? "Share a donation" : "Make a request"
+              }
               subtitle={
                 page === "donate"
                   ? "Every item you give can make someone's winter warmer."
@@ -769,13 +1100,14 @@ async function acceptRequest(request) {
               className="data-form"
             >
               <label>
-                What would you like to {page === "donate" ? "donate" : "request"}?
+                What would you like to{" "}
+                {page === "donate" ? "donate" : "request"}?
                 <select
                   value={itemType}
                   onChange={(e) => setItemType(e.target.value)}
                 >
                   <option>Blankets</option>
-                  <option>Clothes</option>
+                  <option>Winter Clothes</option>
                 </select>
               </label>
 
@@ -791,7 +1123,9 @@ async function acceptRequest(request) {
               </label>
 
               <label>
-                {page === "donate" ? "Item details" : "What exactly do you need?"}
+                {page === "donate"
+                  ? "Item details"
+                  : "What exactly do you need?"}
                 <textarea
                   value={details}
                   onChange={(e) => setDetails(e.target.value)}
@@ -805,7 +1139,9 @@ async function acceptRequest(request) {
               </label>
 
               <label>
-                {page === "donate" ? "Pickup location" : "Delivery location"}
+                {page === "donate"
+                  ? "Pickup location"
+                  : "Delivery location"}
                 <textarea
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
@@ -817,8 +1153,11 @@ async function acceptRequest(request) {
                   required
                 />
               </label>
+
               <p className="small-text muted">
-                Location details are shared with the assigned delivery volunteer after a donor confirms the match. Use a test address while trying the prototype.
+                Location details are shared with the assigned delivery
+                volunteer after a donor confirms the match. Use a test
+                address while trying the prototype.
               </p>
 
               {page === "donate" && (
@@ -835,7 +1174,10 @@ async function acceptRequest(request) {
               )}
 
               <button className="primary-btn" type="submit">
-                {page === "donate" ? "Publish donation" : "Submit request"} →
+                {page === "donate"
+                  ? "Publish donation"
+                  : "Submit request"}{" "}
+                →
               </button>
             </form>
           </section>
@@ -862,7 +1204,11 @@ async function acceptRequest(request) {
         {(page === "allRequests" || page === "matchingRequests") && (
           <section className="panel">
             <PanelHeading
-              title={page === "allRequests" ? "All community requests" : "Matching requests"}
+              title={
+                page === "allRequests"
+                  ? "All community requests"
+                  : "Matching requests"
+              }
               subtitle={
                 page === "allRequests"
                   ? "Browse all active requests from recipients."
@@ -870,7 +1216,11 @@ async function acceptRequest(request) {
               }
             />
             <div className="listing-list">
-              {(page === "allRequests" ? allActiveRequests : matchingRequests).length === 0 ? (
+              {(
+                page === "allRequests"
+                  ? allActiveRequests
+                  : matchingRequests
+              ).length === 0 ? (
                 <Empty
                   text={
                     page === "allRequests"
@@ -879,7 +1229,11 @@ async function acceptRequest(request) {
                   }
                 />
               ) : (
-                (page === "allRequests" ? allActiveRequests : matchingRequests).map((r) => {
+                (
+                  page === "allRequests"
+                    ? allActiveRequests
+                    : matchingRequests
+                ).map((r) => {
                   const matchingDonation = myAvailableDonations.find(
                     (d) => d.type === r.type
                   );
@@ -890,19 +1244,24 @@ async function acceptRequest(request) {
                         {r.type === "Blankets" ? "🛏️" : "🧥"}
                       </div>
                       <div className="listing-info">
-                        <strong>{r.type} · {r.quantity} items</strong>
+                        <strong>
+                            {r.type} · {r.remainingQuantity} remaining of {r.quantity} items
+
+                        </strong>
                         <span>Requested by {r.taker}</span>
                         <small>{r.details}</small>
                       </div>
                       <span className="pill">{r.status}</span>
-                      {page === "matchingRequests" && matchingDonation && (
-                        <button
-                          className="small-btn"
-                          onClick={() => acceptRequest(r)}
-                        >
-                          Accept request
-                        </button>
-                      )}
+
+                      {page === "matchingRequests" &&
+                        matchingDonation && (
+                          <button
+                            className="small-btn"
+                            onClick={() => acceptRequest(r)}
+                          >
+                            Accept request
+                          </button>
+                        )}
                     </div>
                   );
                 })
@@ -954,11 +1313,23 @@ async function acceptRequest(request) {
               subtitle="Requests accepted by donors and their delivery progress."
             />
             <div className="listing-list">
-              {(user.role === "giver" ? donorMatches : recipientMatches).length === 0 ? (
+              {(
+                user.role === "giver"
+                  ? donorMatches
+                  : recipientMatches
+              ).length === 0 ? (
                 <Empty text="You don't have any confirmed matches yet." />
               ) : (
-                (user.role === "giver" ? donorMatches : recipientMatches).map((d) => (
-                  <DeliveryCard key={d.id} delivery={d} role={user.role} />
+                (
+                  user.role === "giver"
+                    ? donorMatches
+                    : recipientMatches
+                ).map((d) => (
+                  <DeliveryCard
+                    key={d.id}
+                    delivery={d}
+                    role={user.role}
+                  />
                 ))
               )}
             </div>
@@ -981,11 +1352,18 @@ async function acceptRequest(request) {
                       {d.type === "Blankets" ? "🛏️" : "🧥"}
                     </div>
                     <div className="listing-info">
-                      <strong>{d.type} · {d.quantity} items</strong>
-                      <span>Donor: {d.giver} → Recipient: {d.taker}</span>
+                      <strong>
+                        {d.type} · {d.quantity} items
+                      </strong>
+                      <span>
+                        Donor: {d.giver} → Recipient: {d.taker}
+                      </span>
                       <small>Donation: {d.details}</small>
                       <small>Request: {d.requestDetails}</small>
-                      <small>Location details will appear after you accept this delivery.</small>
+                      <small>
+                        Location details will appear after you accept
+                        this delivery.
+                      </small>
                     </div>
                     <button
                       className="small-btn"
@@ -1014,13 +1392,24 @@ async function acceptRequest(request) {
                   <div className="listing" key={d.id}>
                     <div className="item-icon">🚚</div>
                     <div className="listing-info">
-                      <strong>{d.type} · {d.quantity} items</strong>
-                      <span>From {d.giver} → {d.taker}</span>
+                      <strong>
+                        {d.type} · {d.quantity} items
+                      </strong>
+                      <span>
+                        From {d.giver} → {d.taker}
+                      </span>
                       <small>{d.details}</small>
-                      <small><strong>Pickup:</strong> {d.pickupLocation || "Not provided"}</small>
-                      <small><strong>Delivery:</strong> {d.deliveryLocation || "Not provided"}</small>
+                      <small>
+                        <strong>Pickup:</strong>{" "}
+                        {d.pickupLocation || "Not provided"}
+                      </small>
+                      <small>
+                        <strong>Delivery:</strong>{" "}
+                        {d.deliveryLocation || "Not provided"}
+                      </small>
                     </div>
                     <span className="pill">{d.status}</span>
+
                     {d.status !== "Delivered" && (
                       <button
                         className="small-btn"
@@ -1043,12 +1432,21 @@ async function acceptRequest(request) {
             </div>
             <h2>{user.name}</h2>
             <p className="muted">{roleTitle}</p>
+
             <div className="profile-details">
-              <p><strong>Email</strong><span>{user.email}</span></p>
-              <p><strong>Account type</strong><span>{roleTitle}</span></p>
+              <p>
+                <strong>Email</strong>
+                <span>{user.email}</span>
+              </p>
+              <p>
+                <strong>Account type</strong>
+                <span>{roleTitle}</span>
+              </p>
             </div>
+
             <p className="small-text muted">
-              This prototype keeps account and activity data in the current browser session. Permanent accounts and secure data storage require the backend.
+              Your account and activity are stored in the BlanketRun
+              database.
             </p>
           </section>
         )}
@@ -1109,7 +1507,9 @@ function DonationCard({ donation }) {
         {donation.type === "Blankets" ? "🛏️" : "🧥"}
       </div>
       <div className="listing-info">
-        <strong>{donation.type} · {donation.quantity} items</strong>
+        <strong>
+ {donation.type} · {donation.remainingQuantity} remaining of {donation.quantity} items
+         </strong>
         <span>Donated by {donation.giver}</span>
         <small>{donation.details}</small>
       </div>
@@ -1125,7 +1525,11 @@ function RequestCard({ request }) {
         {request.type === "Blankets" ? "🛏️" : "🧥"}
       </div>
       <div className="listing-info">
-        <strong>{request.type} · {request.quantity} items</strong>
+        <strong>
+          <strong>
+  {request.type} · {request.remainingQuantity} remaining of {request.quantity} items
+</strong>
+        </strong>
         <span>Requested by {request.taker}</span>
         <small>{request.details}</small>
       </div>
@@ -1139,14 +1543,26 @@ function DeliveryCard({ delivery, role }) {
     <div className="listing">
       <div className="item-icon">🎁</div>
       <div className="listing-info">
-        <strong>{delivery.type} · {delivery.quantity} items</strong>
-        <span>Donor: {delivery.giver} → Recipient: {delivery.taker}</span>
+        <strong>
+          {delivery.type} · {delivery.quantity} items
+        </strong>
+        <span>
+          Donor: {delivery.giver} → Recipient: {delivery.taker}
+        </span>
         <small>Delivery status: {delivery.status}</small>
+
         {role === "giver" && (
-          <small><strong>Pickup location:</strong> {delivery.pickupLocation || "Not provided"}</small>
+          <small>
+            <strong>Pickup location:</strong>{" "}
+            {delivery.pickupLocation || "Not provided"}
+          </small>
         )}
+
         {role === "taker" && (
-          <small><strong>Delivery location:</strong> {delivery.deliveryLocation || "Not provided"}</small>
+          <small>
+            <strong>Delivery location:</strong>{" "}
+            {delivery.deliveryLocation || "Not provided"}
+          </small>
         )}
       </div>
       <span className="pill">{delivery.status}</span>
